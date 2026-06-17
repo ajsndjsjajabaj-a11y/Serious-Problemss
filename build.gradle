@@ -1,0 +1,167 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version '2.0.140'
+    id 'idea'
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+version = mod_version
+group = mod_group_id
+
+repositories {
+    maven { url = "https://maven.createmod.net" }
+    maven { url = "https://maven.ithundxr.dev/snapshots" }
+}
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+dependencies {
+    implementation("com.simibubi.create:create-${minecraft_version}:${create_version}:slim") { transitive = false }
+    implementation("net.createmod.ponder:ponder-neoforge:${ponder_version}+mc${minecraft_version}")
+    compileOnly("dev.engine-room.flywheel:flywheel-neoforge-api-${minecraft_version}:${flywheel_version}")
+    // Full (impl) jar at compile time too, so mixins can target internal classes like
+    // impl.visualization.storage.BlockEntityStorage. Already provided at runtime by the modpack.
+    compileOnly("dev.engine-room.flywheel:flywheel-neoforge-${minecraft_version}:${flywheel_version}")
+    runtimeOnly("dev.engine-room.flywheel:flywheel-neoforge-${minecraft_version}:${flywheel_version}")
+    implementation("com.tterrag.registrate:Registrate:${registrate_version}")
+
+    compileOnly files('run/mods/sable-neoforge-1.21.1-2.0.1.jar')
+    compileOnly files('run/mods/create-aeronautics-bundled-1.21.1-1.3.0.jar')
+    // Sable bundles sable-companion via jarjar (available at runtime). We extract it for
+    // compile-time only; do NOT add it to run/mods or it would double-load. See deps/.
+    // The extractSableCompanion task (below) produces this jar automatically.
+    compileOnly files('deps/sable-companion-common-1.21.1-1.6.0.jar')
+    // Simulated is bundled inside the aeronautics jarjar. We extract it for compile-time only;
+    // do NOT add it to run/mods or it would double-load. The extractSimulated task produces this.
+    compileOnly files('deps/simulated-neoforge-1.21.1-1.3.0.jar')
+}
+
+// Auto-extract sable-companion from sable's jarjar so every dev gets it without a manual step.
+// Requires the sable mod jar to be present in run/mods (each dev places it there, gitignored).
+tasks.register('extractSableCompanion', Copy) {
+    var sableModJar = file('run/mods/sable-neoforge-1.21.1-2.0.1.jar')
+    from(zipTree(sableModJar)) {
+        include 'META-INF/jarjar/sable-companion-common-*.jar'
+    }
+    eachFile { it.relativePath = new RelativePath(true, it.name) } // flatten into deps/
+    includeEmptyDirs = false
+    into 'deps'
+}
+
+tasks.named('compileJava') {
+    dependsOn 'extractSableCompanion'
+    dependsOn 'extractSimulated'
+}
+
+// Auto-extract Simulated from the aeronautics bundled jarjar so every dev gets it without a manual step.
+// Requires the aeronautics mod jar to be present in run/mods (each dev places it there, gitignored).
+tasks.register('extractSimulated', Copy) {
+    var aeronauticsJar = file('run/mods/create-aeronautics-bundled-1.21.1-1.3.0.jar')
+    from(zipTree(aeronauticsJar)) {
+        include 'META-INF/jarjar/dev.simulated_team.simulated.simulated-neoforge-*.jar'
+    }
+    eachFile { it.relativePath = new RelativePath(true, 'simulated-neoforge-1.21.1-1.3.0.jar') }
+    includeEmptyDirs = false
+    into 'deps'
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/repo"
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}
